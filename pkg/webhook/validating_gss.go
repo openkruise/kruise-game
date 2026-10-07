@@ -48,7 +48,7 @@ func (gvh *GssValidaatingHandler) Handle(ctx context.Context, req admission.Requ
 	}
 
 	if allowed, reason := validatingGss(gss, gvh.Client); !allowed {
-		admission.ValidationResponse(allowed, reason)
+		return admission.ValidationResponse(allowed, reason)
 	}
 
 	// Enforce the new validation only for opted-in GSS objects; preserve the
