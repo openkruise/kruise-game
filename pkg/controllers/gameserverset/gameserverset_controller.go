@@ -222,6 +222,15 @@ func (r *GameServerSetReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	span.SetAttributes(tracing.AttrGameServerSetName(gss.GetName()))
+
+	// GameServerSet is being deleted, do not recreate or update its workloads,
+	// otherwise a foreground deletion would never finish.
+	if gss.GetDeletionTimestamp() != nil {
+		span.SetAttributes(tracing.AttrReconcileTrigger("delete"))
+		span.SetStatus(codes.Ok, "GameServerSet is being deleted")
+		return reconcile.Result{}, nil
+	}
+
 	span.SetAttributes(tracing.AttrReconcileTrigger("update"))
 
 	gsm := NewGameServerSetManager(gss, r.Client, r.recorder, logger)
