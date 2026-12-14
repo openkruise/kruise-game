@@ -777,6 +777,100 @@ func TestGameServerSetController_SyncStatus(t *testing.T) {
 	}
 }
 
+// TestSyncStatus_WaitsForAstsGeneration guards against publishing a status that claims the
+// current generation was observed while the copied counts still belong to the previous
+// revision. After a template change UpdateWorkload pushes the AdvancedStatefulSet spec first,
+// so this window is entered on every in-place release and is indistinguishable from a
+// finished rollout for consumers such as Argo CD health checks.
+func TestSyncStatus_WaitsForAstsGeneration(t *testing.T) {
+	ctx := context.Background()
+
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&gameKruiseV1alpha1.GameServerSet{}).
+		Build()
+
+	gss := &gameKruiseV1alpha1.GameServerSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Generation: 3},
+		Spec:       gameKruiseV1alpha1.GameServerSetSpec{Replicas: ptr.To(int32(2))},
+		Status: gameKruiseV1alpha1.GameServerSetStatus{
+			Replicas:                2,
+			CurrentReplicas:         2,
+			ReadyReplicas:           2,
+			AvailableReplicas:       2,
+			UpdatedReplicas:         2,
+			UpdatedReadyReplicas:    2,
+			MaintainingReplicas:     ptr.To(int32(0)),
+			WaitToBeDeletedReplicas: ptr.To(int32(0)),
+			PreDeleteReplicas:       ptr.To(int32(0)),
+			ObservedGeneration:      2,
+		},
+	}
+	if err := k8sClient.Create(ctx, gss); err != nil {
+		// The fake client bumps metadata.generation on create, restore the fixture value.
+		t.Fatalf("failed to create GSS: %v", err)
+	}
+	gss.Generation = 3
+	gss.Status.ObservedGeneration = 2
+	if err := k8sClient.Status().Update(ctx, gss); err != nil {
+		t.Fatalf("failed to seed GSS status: %v", err)
+	}
+
+	asts := &kruiseV1beta1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default", Generation: 4},
+		Spec:       kruiseV1beta1.StatefulSetSpec{Replicas: ptr.To(int32(2))},
+		Status: kruiseV1beta1.StatefulSetStatus{
+			ObservedGeneration:   3, // lags behind asts.Generation, counts are from the old revision
+			Replicas:             2,
+			CurrentReplicas:      2,
+			ReadyReplicas:        2,
+			AvailableReplicas:    2,
+			UpdatedReplicas:      2,
+			UpdatedReadyReplicas: 2,
+		},
+	}
+
+	pods := []corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{Name: "test-0", Labels: map[string]string{gameKruiseV1alpha1.GameServerOwnerGssKey: "test"}}},
+		{ObjectMeta: metav1.ObjectMeta{Name: "test-1", Labels: map[string]string{gameKruiseV1alpha1.GameServerOwnerGssKey: "test"}}},
+	}
+
+	newObservedGeneration := func() int64 {
+		out := &gameKruiseV1alpha1.GameServerSet{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Name: gss.Name, Namespace: gss.Namespace}, out); err != nil {
+			t.Fatalf("failed to get GSS: %v", err)
+		}
+		return out.Status.ObservedGeneration
+	}
+
+	manager := NewGameServerSetManager(gss.DeepCopy(), k8sClient, nil, testr.New(t))
+	manager.SyncStsAndPodList(asts.DeepCopy(), pods)
+	if err := manager.SyncStatus(ctx); err != nil {
+		t.Fatalf("SyncStatus() should succeed but got error: %v", err)
+	}
+	if got := newObservedGeneration(); got != 2 {
+		t.Errorf("observedGeneration = %d while AdvancedStatefulSet still at generation %d (observed %d), want the previous value 2",
+			got, asts.Generation, asts.Status.ObservedGeneration)
+	}
+
+	// Once the AdvancedStatefulSet has observed its own generation, the copied counts belong to
+	// the current revision and the GameServerSet may publish the new generation.
+	caughtUp := asts.DeepCopy()
+	caughtUp.Status.ObservedGeneration = caughtUp.Generation
+	fresh := &gameKruiseV1alpha1.GameServerSet{}
+	if err := k8sClient.Get(ctx, types.NamespacedName{Name: gss.Name, Namespace: gss.Namespace}, fresh); err != nil {
+		t.Fatalf("failed to get GSS: %v", err)
+	}
+	manager = NewGameServerSetManager(fresh, k8sClient, nil, testr.New(t))
+	manager.SyncStsAndPodList(caughtUp, pods)
+	if err := manager.SyncStatus(ctx); err != nil {
+		t.Fatalf("SyncStatus() should succeed but got error: %v", err)
+	}
+	if got := newObservedGeneration(); got != 3 {
+		t.Errorf("observedGeneration = %d after AdvancedStatefulSet caught up, want 3", got)
+	}
+}
+
 func TestGameServerSetController_Reconcile_ErrorHandling(t *testing.T) {
 	tests := []struct {
 		name         string

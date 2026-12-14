@@ -183,12 +183,13 @@ type GameServerSetStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// replicas from advancedStatefulSet
-	Replicas                int32  `json:"replicas"`
-	ReadyReplicas           int32  `json:"readyReplicas"`
-	AvailableReplicas       int32  `json:"availableReplicas"`
-	CurrentReplicas         int32  `json:"currentReplicas"`
-	UpdatedReplicas         int32  `json:"updatedReplicas"`
-	UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas,omitempty"`
+	Replicas          int32 `json:"replicas"`
+	ReadyReplicas     int32 `json:"readyReplicas"`
+	AvailableReplicas int32 `json:"availableReplicas"`
+	CurrentReplicas   int32 `json:"currentReplicas"`
+	UpdatedReplicas   int32 `json:"updatedReplicas"`
+	// +optional
+	UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas"`
 	MaintainingReplicas     *int32 `json:"maintainingReplicas,omitempty"`
 	WaitToBeDeletedReplicas *int32 `json:"waitToBeDeletedReplicas,omitempty"`
 	PreDeleteReplicas       *int32 `json:"preDeleteReplicas,omitempty"`

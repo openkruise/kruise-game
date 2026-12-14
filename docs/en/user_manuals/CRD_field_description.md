@@ -222,7 +222,7 @@ type GameServerSetStatus struct {
     UpdatedReplicas         int32  `json:"updatedReplicas"`
 
     // The number of game servers that have been updated and are ready.
-    UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas,omitempty"`
+    UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas"`
 
     // The number of game servers that are in Maintaining state.
     MaintainingReplicas     *int32 `json:"maintainingReplicas,omitempty"`

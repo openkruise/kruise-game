@@ -562,6 +562,18 @@ func (manager *GameServerSetManager) SyncStatus(ctx context.Context) error {
 		}
 	}
 
+	// Only claim the current generation once the AdvancedStatefulSet has observed the spec this
+	// reconcile produced. Until then the counts copied below still describe the previous
+	// revision: after a template change UpdateWorkload updates the AdvancedStatefulSet and
+	// returns, so its status is recalculated a moment later. Publishing the new generation with
+	// those stale counts makes the GameServerSet look exactly like a finished rollout to anything
+	// that reads status only (e.g. Argo CD health checks), so keep the previous value and let the
+	// AdvancedStatefulSet watch trigger another reconcile once it catches up.
+	observedGeneration := gss.GetGeneration()
+	if asts.Status.ObservedGeneration != asts.GetGeneration() {
+		observedGeneration = gss.Status.ObservedGeneration
+	}
+
 	status := gameKruiseV1alpha1.GameServerSetStatus{
 		Replicas:                *gss.Spec.Replicas,
 		CurrentReplicas:         int32(len(podList)),
@@ -573,11 +585,14 @@ func (manager *GameServerSetManager) SyncStatus(ctx context.Context) error {
 		WaitToBeDeletedReplicas: ptr.To[int32](int32(waitToBeDeletedGs)),
 		PreDeleteReplicas:       ptr.To[int32](int32(preDeleteGs)),
 		LabelSelector:           asts.Status.LabelSelector,
-		ObservedGeneration:      gss.GetGeneration(),
+		ObservedGeneration:      observedGeneration,
 	}
 	if equality.Semantic.DeepEqual(gss.Status, status) {
 		return nil
 	}
+	// A merge patch leaves every key that is not part of the patch untouched, so the counters in
+	// GameServerSetStatus must not be omitempty: a zero value would be dropped here and the
+	// previous count would stay on the object while the new revision has no ready game server yet.
 	patchStatus := map[string]interface{}{"status": status}
 	jsonPatch, err := json.Marshal(patchStatus)
 	if err != nil {
