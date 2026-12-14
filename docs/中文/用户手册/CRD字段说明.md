@@ -50,7 +50,7 @@ type GameServerSetStatus struct {
     UpdatedReplicas         int32  `json:"updatedReplicas"`
 
     // 已更新并Ready的游戏服数目
-    UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas,omitempty"`
+    UpdatedReadyReplicas    int32  `json:"updatedReadyReplicas"`
 
     // 处于Maintaining状态的游戏服数目
     MaintainingReplicas     *int32 `json:"maintainingReplicas,omitempty"`
