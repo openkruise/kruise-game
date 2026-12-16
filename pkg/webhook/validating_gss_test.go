@@ -196,7 +196,7 @@ func TestHandleGatedUpdatePartitionChanges(t *testing.T) {
 	}
 }
 
-func TestHandleCompletionPolicyPreservesReserveIDsAdmission(t *testing.T) {
+func TestHandleRejectsInvalidReserveIDs(t *testing.T) {
 	s := runtime.NewScheme()
 	if err := gamekruiseiov1alpha1.AddToScheme(s); err != nil {
 		t.Fatal(err)
@@ -206,14 +206,14 @@ func TestHandleCompletionPolicyPreservesReserveIDsAdmission(t *testing.T) {
 			name          string
 			ids           []intstr.IntOrString
 			withoutPolicy bool
-			invalidPolicy bool
+			valid         bool
 		}{
 			{name: "negative id", ids: []intstr.IntOrString{intstr.FromInt(-1)}},
 			{name: "duplicate id", ids: []intstr.IntOrString{intstr.FromInt(1), intstr.FromInt(1)}},
 			{name: "invalid range", ids: []intstr.IntOrString{intstr.FromString("3-1")}},
 			{name: "overlapping ranges", ids: []intstr.IntOrString{intstr.FromString("1-3"), intstr.FromString("2-4")}},
 			{name: "without policy", ids: []intstr.IntOrString{intstr.FromInt(-1)}, withoutPolicy: true},
-			{name: "invalid policy still rejected", ids: []intstr.IntOrString{intstr.FromInt(-1)}, invalidPolicy: true},
+			{name: "valid ids", ids: []intstr.IntOrString{intstr.FromInt(1), intstr.FromString("3-5")}, valid: true},
 		} {
 			t.Run(string(operation)+"/"+tc.name, func(t *testing.T) {
 				gss := &gamekruiseiov1alpha1.GameServerSet{Spec: gamekruiseiov1alpha1.GameServerSetSpec{
@@ -228,9 +228,6 @@ func TestHandleCompletionPolicyPreservesReserveIDsAdmission(t *testing.T) {
 				if tc.withoutPolicy {
 					gss.Spec.UpdateStrategy.RollingUpdate.CompletionPolicy = nil
 				}
-				if tc.invalidPolicy {
-					gss.Spec.UpdateStrategy.RollingUpdate.CompletionPolicy.ServiceQualities[0].Name = "missing"
-				}
 				raw, err := json.Marshal(gss)
 				if err != nil {
 					t.Fatal(err)
@@ -239,7 +236,7 @@ func TestHandleCompletionPolicyPreservesReserveIDsAdmission(t *testing.T) {
 				response := h.Handle(context.Background(), admission.Request{AdmissionRequest: admissionv1.AdmissionRequest{
 					Operation: operation, Object: runtime.RawExtension{Raw: raw}, OldObject: runtime.RawExtension{Raw: raw},
 				}})
-				if response.Allowed == tc.invalidPolicy {
+				if response.Allowed != tc.valid {
 					t.Fatalf("unexpected admission: allowed=%v result=%v", response.Allowed, response.Result)
 				}
 			})
