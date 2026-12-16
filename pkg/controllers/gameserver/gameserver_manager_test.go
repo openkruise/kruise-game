@@ -1245,7 +1245,7 @@ func TestSyncNetworkStatusTransitionTime(t *testing.T) {
 					t.Fatal("unchanged state must preserve transition time")
 				}
 			} else {
-				if actual.LastTransitionTime.Before(&metav1.Time{Time: before}) || actual.LastTransitionTime.Time.After(time.Now()) {
+				if actual.LastTransitionTime.Before(&metav1.Time{Time: before}) || actual.LastTransitionTime.After(time.Now()) {
 					t.Fatal("changed state must record the current transition time")
 				}
 				if tc.newState == gameKruiseV1alpha1.NetworkNotReady {
