@@ -51,12 +51,6 @@ func (gvh *GssValidaatingHandler) Handle(ctx context.Context, req admission.Requ
 		return admission.ValidationResponse(allowed, reason)
 	}
 
-	// Enforce the new validation only for opted-in GSS objects; preserve the
-	// existing admission behavior for objects without completionPolicy.
-	if allowed, reason := validateCompletionPolicy(gss); !allowed {
-		return admission.ValidationResponse(allowed, reason)
-	}
-
 	switch req.Operation {
 	case admissionv1.Update:
 		newGss := gss.DeepCopy()
