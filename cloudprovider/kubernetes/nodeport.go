@@ -219,6 +219,18 @@ func (n *NodePortPlugin) OnPodUpdated(client client.Client, pod *corev1.Pod, ctx
 		finalNetworkStatus = telemetryfields.NetworkStatusError
 		return pod, cperrors.NewPluginError(cperrors.ApiCallError, err.Error())
 	}
+	// A Service left by the previous Pod with the same name must not supply
+	// NodePorts to this Pod while garbage collection is catching up.
+	for _, owner := range svc.OwnerReferences {
+		if owner.Kind == "Pod" && owner.UID != pod.UID {
+			logger.Info("Waiting for the previous Pod's NodePort service to be deleted", telemetryfields.FieldService, serviceKey, telemetryfields.FieldServiceUID, svc.UID)
+			networkStatus.CurrentNetworkState = gamekruiseiov1alpha1.NetworkNotReady
+			networkStatus.InternalAddresses = nil
+			networkStatus.ExternalAddresses = nil
+			pod, err = networkManager.UpdateNetworkStatus(*networkStatus, pod)
+			return pod, cperrors.ToPluginError(err, cperrors.InternalError)
+		}
+	}
 
 	// update svc
 	if util.GetHash(npc) != svc.GetAnnotations()[ServiceHashKey] {
@@ -437,7 +449,7 @@ func (n *NodePortPlugin) OnPodUpdated(client client.Client, pod *corev1.Pod, ctx
 	return pod, cperrors.ToPluginError(err, cperrors.InternalError)
 }
 
-func (n *NodePortPlugin) OnPodDeleted(client client.Client, pod *corev1.Pod, ctx context.Context) cperrors.PluginError {
+func (n *NodePortPlugin) OnPodDeleted(c client.Client, pod *corev1.Pod, ctx context.Context) cperrors.PluginError {
 	tracer := otel.Tracer("okg-controller-manager")
 	ctx, span := startNodePortSpan(ctx, tracer, tracing.SpanCleanupNodePortService, pod)
 	finalNetworkStatus := telemetryfields.NetworkStatusNotReady
@@ -473,7 +485,7 @@ func (n *NodePortPlugin) OnPodDeleted(client client.Client, pod *corev1.Pod, ctx
 
 	// Delete the Service owned by this pod if it exists
 	svc := &corev1.Service{}
-	err := client.Get(ctx, types.NamespacedName{
+	err := c.Get(ctx, types.NamespacedName{
 		Name:      pod.GetName(),
 		Namespace: pod.GetNamespace(),
 	}, svc)
@@ -489,8 +501,18 @@ func (n *NodePortPlugin) OnPodDeleted(client client.Client, pod *corev1.Pod, ctx
 		finalErrorType = telemetryfields.ErrorTypeAPICall
 		return cperrors.ToPluginError(err, cperrors.ApiCallError)
 	}
+	for _, owner := range svc.OwnerReferences {
+		if owner.Kind == "Pod" && owner.UID != pod.UID {
+			logger.Info("Leaving the replacement Pod's NodePort service intact")
+			return nil
+		}
+	}
 
-	if err := client.Delete(ctx, svc); err != nil {
+	// 由 API Server 校验 Service 身份，避免读取后同名重建导致误删。
+	if err := c.Delete(ctx, svc, client.Preconditions{UID: &svc.UID}); err != nil {
+		if errors.IsNotFound(err) {
+			return nil
+		}
 		logger.Error(err, "Failed to delete NodePort service during cleanup")
 		finalErr = err
 		finalNetworkStatus = telemetryfields.NetworkStatusError
