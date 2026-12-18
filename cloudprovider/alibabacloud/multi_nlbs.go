@@ -128,8 +128,16 @@ func initMultiLBCache(svcList []corev1.Service, maxPort, minPort int32, blockPor
 		ports := make([]int32, 0)
 		protocols := make([]corev1.Protocol, 0)
 		targetPorts := make([]int, 0)
+		portIndexes := make(map[int32]int)
 		for _, port := range svc.Spec.Ports {
 			cache[index][(port.Port - minPort)] = true
+			if existing, ok := portIndexes[port.Port]; ok {
+				if protocols[existing] != port.Protocol {
+					protocols[existing] = ProtocolTCPUDP
+				}
+				continue
+			}
+			portIndexes[port.Port] = len(ports)
 			ports = append(ports, port.Port)
 			protocols = append(protocols, port.Protocol)
 			targetPorts = append(targetPorts, port.TargetPort.IntValue())
@@ -252,7 +260,19 @@ func (m *MultiNlbsPlugin) OnPodUpdated(c client.Client, pod *corev1.Pod, ctx con
 			if err != nil {
 				return pod, cperrors.ToPluginError(err, cperrors.ParameterError)
 			}
-			return pod, cperrors.ToPluginError(c.Update(ctx, service), cperrors.ApiCallError)
+			svc.Spec.Ports = service.Spec.Ports
+			svc.Spec.ExternalTrafficPolicy = service.Spec.ExternalTrafficPolicy
+			// Cluster 模式不使用健康检查 NodePort；保留其他 API 分配字段。
+			if svc.Spec.ExternalTrafficPolicy == corev1.ServiceExternalTrafficPolicyTypeCluster {
+				svc.Spec.HealthCheckNodePort = 0
+			}
+			for key, value := range service.Annotations {
+				if svc.Annotations == nil {
+					svc.Annotations = make(map[string]string)
+				}
+				svc.Annotations[key] = value
+			}
+			return pod, cperrors.ToPluginError(c.Update(ctx, svc), cperrors.ApiCallError)
 		}
 
 		// disable network
@@ -481,7 +501,17 @@ func (m *MultiNlbsPlugin) allocate(conf *multiNLBsConfig, nsName string) (*lbsPo
 
 	// check if pod is already allocated
 	if m.podAllocate[nsName] != nil {
-		return m.podAllocate[nsName], nil
+		allocated := m.podAllocate[nsName]
+		if len(allocated.ports) != len(conf.targetPorts) {
+			return nil, fmt.Errorf("allocated port count %d differs from configured port count %d for %s", len(allocated.ports), len(conf.targetPorts), nsName)
+		}
+		// Fixed Services can outlive their Pods and GSS. Keep the allocated
+		// frontend ports, but use the current target ports and protocols.
+		updated := *allocated
+		updated.targetPort = append([]int(nil), conf.targetPorts...)
+		updated.protocols = append([]corev1.Protocol(nil), conf.protocols...)
+		m.podAllocate[nsName] = &updated
+		return &updated, nil
 	}
 
 	// if the pod has not been allocated, allocate new ports to it
