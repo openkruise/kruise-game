@@ -224,6 +224,7 @@ func (n *NodePortPlugin) OnPodUpdated(client client.Client, pod *corev1.Pod, ctx
 	for _, owner := range svc.OwnerReferences {
 		if owner.Kind == "Pod" && owner.UID != pod.UID {
 			logger.Info("Waiting for the previous Pod's NodePort service to be deleted", telemetryfields.FieldService, serviceKey, telemetryfields.FieldServiceUID, svc.UID)
+			finalNetworkStatus = telemetryfields.NetworkStatusNotReady
 			networkStatus.CurrentNetworkState = gamekruiseiov1alpha1.NetworkNotReady
 			networkStatus.InternalAddresses = nil
 			networkStatus.ExternalAddresses = nil

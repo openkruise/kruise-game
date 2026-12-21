@@ -31,6 +31,17 @@ import (
 )
 
 func TestNodePortWaitsForPreviousPodService(t *testing.T) {
+	// 记录实际 span，验证等待旧 Service 时 trace 与网络注解一致。
+	previousProvider := otel.GetTracerProvider()
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		otel.SetTracerProvider(previousProvider)
+		if err := provider.Shutdown(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 		Name: "game-0", Namespace: "default", UID: "new-pod",
 		Annotations: map[string]string{
@@ -57,6 +68,23 @@ func TestNodePortWaitsForPreviousPodService(t *testing.T) {
 	}
 	if status.CurrentNetworkState != gamekruiseiov1alpha1.NetworkNotReady || len(status.ExternalAddresses) != 0 {
 		t.Fatalf("new Pod consumed the old Service NodePort: %+v", status)
+	}
+	found := false
+	for _, span := range recorder.Ended() {
+		if span.Name() != tracing.SpanProcessNodePortPod {
+			continue
+		}
+		for _, attr := range span.Attributes() {
+			if string(attr.Key) == telemetryfields.FieldNetworkStatus {
+				found = true
+				if attr.Value.AsString() != telemetryfields.NetworkStatusNotReady {
+					t.Errorf("trace network status = %q, want not_ready", attr.Value.AsString())
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("NodePort span is missing its network status attribute")
 	}
 	current := &corev1.Service{}
 	if err := c.Get(context.Background(), types.NamespacedName{Namespace: svc.Namespace, Name: svc.Name}, current); err != nil {
