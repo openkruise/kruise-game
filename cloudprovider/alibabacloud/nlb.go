@@ -61,9 +61,13 @@ const (
 	LBHealthCheckIntervalAnnotationKey       = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-health-check-interval"
 	LBHealthCheckUriAnnotationKey            = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-health-check-uri"
 	LBHealthCheckDomainAnnotationKey         = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-health-check-domain"
+	LBProtocolPortAnnotationKey              = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-protocol-port"
+	LBCertIdAnnotationKey                    = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-cert-id"
 	LBHealthCheckMethodAnnotationKey         = "service.beta.kubernetes.io/alibaba-cloud-loadbalancer-health-check-method"
 
 	// ConfigNames defined by OKG
+	TCPSSLConfigName                      = "TCPSSL"
+	CertIdConfigName                      = "CertId"
 	LBHealthCheckFlagConfigName           = "LBHealthCheckFlag"
 	LBHealthCheckTypeConfigName           = "LBHealthCheckType"
 	LBHealthCheckConnectPortConfigName    = "LBHealthCheckConnectPort"
@@ -122,6 +126,56 @@ type nlbConfig struct {
 	protocols   []corev1.Protocol
 	isFixed     bool
 	*nlbHealthConfig
+}
+
+// 保留 nlbConfig 的结构形态，避免改变存量 Service 的配置哈希。
+type nlbServiceConfig struct {
+	*nlbConfig
+	tcpSSL *bool // nil 保持已有注解，true 开启，false 显式关闭。
+	certID string
+}
+
+// TLS 注解使用已分配的 Service 外部端口，而非后端 targetPort。
+func (nc *nlbServiceConfig) tlsAnnotations(ports []corev1.ServicePort) map[string]string {
+	annotations := make(map[string]string)
+	if nc.tcpSSL == nil || !*nc.tcpSSL {
+		return annotations
+	}
+	listeners := make([]string, 0, len(ports))
+	for _, port := range ports {
+		if port.Protocol == corev1.ProtocolTCP {
+			listeners = append(listeners, "tcpssl:"+strconv.Itoa(int(port.Port)))
+		}
+	}
+	annotations[LBProtocolPortAnnotationKey] = strings.Join(listeners, ",")
+	annotations[LBCertIdAnnotationKey] = nc.certID
+	return annotations
+}
+
+// 未配置开关时保持存量注解；显式关闭时删除这两个 TLS 注解。
+func (nc *nlbServiceConfig) syncTLSAnnotations(svc *corev1.Service) bool {
+	if nc.tcpSSL == nil {
+		return false
+	}
+	desired := nc.tlsAnnotations(svc.Spec.Ports)
+	changed := false
+	for _, key := range []string{LBProtocolPortAnnotationKey, LBCertIdAnnotationKey} {
+		value, want := desired[key]
+		old, exists := svc.Annotations[key]
+		if want == exists && old == value {
+			continue
+		}
+		changed = true
+		if !want {
+			delete(svc.Annotations, key)
+		} else {
+			if svc.Annotations == nil {
+				svc.Annotations = make(map[string]string)
+			}
+			svc.Annotations[key] = value
+		}
+	}
+	return changed
 }
 
 type nlbHealthConfig struct {
@@ -317,7 +371,10 @@ func (n *NlbPlugin) OnPodUpdated(c client.Client, pod *corev1.Pod, ctx context.C
 		return pod, nil
 	}
 
-	if util.GetHash(sc) != svc.GetAnnotations()[SlbConfigHashKey] {
+	// TLS 与基础配置共用更新流程；仅修改 TLS 时沿用 Service 的现有端口。
+	configChanged := util.GetHash(sc.nlbConfig) != svc.GetAnnotations()[SlbConfigHashKey]
+	tlsChanged := sc.syncTLSAnnotations(svc)
+	if configChanged || tlsChanged {
 		logger.Info("detected Service config drift; reconciling",
 			telemetryfields.FieldCurrentHash, svc.GetAnnotations()[SlbConfigHashKey],
 			telemetryfields.FieldDesiredPorts, len(sc.targetPorts),
@@ -333,17 +390,39 @@ func (n *NlbPlugin) OnPodUpdated(c client.Client, pod *corev1.Pod, ctx context.C
 			nlbAttrServiceNamespaceKey.String(pod.GetNamespace()),
 		)
 		defer updateSpan.End()
-		service, err := n.consSvc(sc, pod, c, ctx)
-		if err != nil {
-			logger.Error(err, "failed to build Service for reconciliation")
-			updateSpan.RecordError(err)
-			updateSpan.SetAttributes(tracing.AttrErrorType(telemetryfields.ErrorTypeParameter))
-			updateSpan.SetStatus(codes.Error, "failed to build nlb service")
-			finalErr = err
-			finalNetworkStatus = telemetryfields.NetworkStatusError
-			finalErrorType = telemetryfields.ErrorTypeParameter
-			return pod, cperrors.ToPluginError(err, cperrors.ParameterError)
+		if configChanged {
+			service, err := n.consSvc(sc, pod, c, ctx)
+			if err != nil {
+				logger.Error(err, "failed to build Service for reconciliation")
+				updateSpan.RecordError(err)
+				updateSpan.SetAttributes(tracing.AttrErrorType(telemetryfields.ErrorTypeParameter))
+				updateSpan.SetStatus(codes.Error, "failed to build nlb service")
+				finalErr = err
+				finalNetworkStatus = telemetryfields.NetworkStatusError
+				finalErrorType = telemetryfields.ErrorTypeParameter
+				return pod, cperrors.ToPluginError(err, cperrors.ParameterError)
+			}
+			// 基础配置沿用原构造逻辑，将管理字段写入已读取的 Service，保留 API 分配的字段。
+			for i := range service.Spec.Ports {
+				for _, old := range svc.Spec.Ports {
+					if old.Port == service.Spec.Ports[i].Port && old.Protocol == service.Spec.Ports[i].Protocol {
+						service.Spec.Ports[i].NodePort = old.NodePort
+						service.Spec.Ports[i].AppProtocol = old.AppProtocol
+						break
+					}
+				}
+			}
+			if svc.Annotations == nil {
+				svc.Annotations = make(map[string]string)
+			}
+			for key, value := range service.Annotations {
+				svc.Annotations[key] = value
+			}
+			svc.Spec.Ports = service.Spec.Ports
+			svc.OwnerReferences = service.OwnerReferences
+			sc.syncTLSAnnotations(svc)
 		}
+		service := svc
 		if err := c.Update(ctx, service); err != nil {
 			logger.Error(err, "failed to update NLB service during reconciliation")
 			updateSpan.RecordError(err)
@@ -581,9 +660,8 @@ func (n *NlbPlugin) OnPodDeleted(c client.Client, pod *corev1.Pod, ctx context.C
 	logger := nlbLogger(ctx, pod).WithValues(telemetryfields.FieldOperation, "delete")
 
 	networkManager := utils.NewNetworkManager(pod, c)
-	networkConfig := networkManager.GetNetworkConfig()
-	sc, err := parseNlbConfig(networkConfig)
-	if err != nil {
+	// 保留原有健康检查校验，仅跳过新增 TLS 校验，避免它阻塞存量 Pod 删除。
+	if _, err := parseNlbHealthConfig(networkManager.GetNetworkConfig()); err != nil {
 		logger.Error(err, "failed to parse NLB config during cleanup")
 		span.RecordError(err)
 		finalErr = err
@@ -591,9 +669,8 @@ func (n *NlbPlugin) OnPodDeleted(c client.Client, pod *corev1.Pod, ctx context.C
 		finalNetworkStatus = telemetryfields.NetworkStatusError
 		return cperrors.NewPluginError(cperrors.ApiCallError, err.Error())
 	}
-
 	var podKeys []string
-	if sc.isFixed {
+	if parseNlbFixed(networkManager.GetNetworkConfig()) {
 		gss, err := util.GetGameServerSetOfPod(pod, c, ctx)
 		if err != nil && !errors.IsNotFound(err) {
 			logger.Error(err, "failed to fetch GameServerSet during cleanup")
@@ -642,7 +719,7 @@ func init() {
 	alibabaCloudProvider.registerPlugin(&nlbPlugin)
 }
 
-func (n *NlbPlugin) consSvc(nc *nlbConfig, pod *corev1.Pod, c client.Client, ctx context.Context) (*corev1.Service, error) {
+func (n *NlbPlugin) consSvc(nc *nlbServiceConfig, pod *corev1.Pod, c client.Client, ctx context.Context) (*corev1.Service, error) {
 	var ports []int32
 	var lbId string
 	podKey := pod.GetNamespace() + "/" + pod.GetName()
@@ -673,7 +750,7 @@ func (n *NlbPlugin) consSvc(nc *nlbConfig, pod *corev1.Pod, c client.Client, ctx
 	svcAnnotations := map[string]string{
 		SlbListenerOverrideKey:         "true",
 		SlbIdAnnotationKey:             lbId,
-		SlbConfigHashKey:               util.GetHash(nc),
+		SlbConfigHashKey:               util.GetHash(nc.nlbConfig),
 		LBHealthCheckFlagAnnotationKey: nc.lBHealthCheckFlag,
 	}
 	if nc.lBHealthCheckFlag == "on" {
@@ -688,6 +765,10 @@ func (n *NlbPlugin) consSvc(nc *nlbConfig, pod *corev1.Pod, c client.Client, ctx
 			svcAnnotations[LBHealthCheckUriAnnotationKey] = nc.lBHealthCheckUri
 			svcAnnotations[LBHealthCheckMethodAnnotationKey] = nc.lBHealthCheckMethod
 		}
+	}
+
+	for key, value := range nc.tlsAnnotations(svcPorts) {
+		svcAnnotations[key] = value
 	}
 
 	svc := &corev1.Service{
@@ -917,7 +998,21 @@ func nlbHealthCheckAttrs(cfg *nlbHealthConfig) []attribute.KeyValue {
 	return attrs
 }
 
-func parseNlbConfig(conf []gamekruiseiov1alpha1.NetworkConfParams) (*nlbConfig, error) {
+func parseNlbFixed(conf []gamekruiseiov1alpha1.NetworkConfParams) bool {
+	fixed := false
+	for _, c := range conf {
+		if c.Name == FixedConfigName {
+			if value, err := strconv.ParseBool(c.Value); err == nil {
+				fixed = value
+			}
+		}
+	}
+	return fixed
+}
+
+func parseNlbConfig(conf []gamekruiseiov1alpha1.NetworkConfParams) (*nlbServiceConfig, error) {
+	var tcpSSL *bool
+	var certID string
 	var lbIds []string
 	ports := make([]int, 0)
 	protocols := make([]corev1.Protocol, 0)
@@ -925,6 +1020,14 @@ func parseNlbConfig(conf []gamekruiseiov1alpha1.NetworkConfParams) (*nlbConfig, 
 
 	for _, c := range conf {
 		switch c.Name {
+		case TCPSSLConfigName:
+			value, err := strconv.ParseBool(c.Value)
+			if err != nil {
+				return nil, fmt.Errorf("invalid %s value: %s", TCPSSLConfigName, c.Value)
+			}
+			tcpSSL = &value
+		case CertIdConfigName:
+			certID = strings.TrimSpace(c.Value)
 		case NlbIdsConfigName:
 			for _, slbId := range strings.Split(c.Value, ",") {
 				if slbId != "" {
@@ -954,17 +1057,34 @@ func parseNlbConfig(conf []gamekruiseiov1alpha1.NetworkConfParams) (*nlbConfig, 
 		}
 	}
 
+	// 只增加启用 TLS 所需的校验，端口配置沿用现有解析行为。
+	if tcpSSL != nil && *tcpSSL {
+		if certID == "" || len(lbIds) == 0 {
+			return nil, fmt.Errorf("%s and non-empty %s are required when %s=true", NlbIdsConfigName, CertIdConfigName, TCPSSLConfigName)
+		}
+		hasTCP := false
+		for _, protocol := range protocols {
+			hasTCP = hasTCP || protocol == corev1.ProtocolTCP
+		}
+		if !hasTCP {
+			return nil, fmt.Errorf("at least one TCP port is required when %s=true", TCPSSLConfigName)
+		}
+	}
+
 	nlbHealthConfig, err := parseNlbHealthConfig(conf)
 	if err != nil {
 		return nil, err
 	}
 
-	return &nlbConfig{
-		lbIds:           lbIds,
-		protocols:       protocols,
-		targetPorts:     ports,
-		isFixed:         isFixed,
-		nlbHealthConfig: nlbHealthConfig,
+	return &nlbServiceConfig{
+		tcpSSL: tcpSSL, certID: certID,
+		nlbConfig: &nlbConfig{
+			lbIds:           lbIds,
+			protocols:       protocols,
+			targetPorts:     ports,
+			isFixed:         isFixed,
+			nlbHealthConfig: nlbHealthConfig,
+		},
 	}, nil
 }
 
