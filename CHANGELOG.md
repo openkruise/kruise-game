@@ -1,5 +1,22 @@
 # Change Log
 
+## v1.2.0
+> Change log since v1.1.0
+
+### Features & Enhancements
+- feat: add TCPSSL support for AlibabaCloud-NLB #381
+- feat: support ServiceQuality-based rolling updates for GameServerSet #375
+- feat: support configurable EIP bandwidth in AutoNLBs-V2 #370
+- feat: add Huawei Cloud Multi-ELB network plugin #367
+- feat: add AWS Global Accelerator Custom Routing network plugin #366
+
+### Bug Fixes
+- fix: avoid stale NodePort mappings on Pod recreation #383
+- fix: refresh cached port mappings for AlibabaCloud-Multi-NLBs #382
+- fix: refresh network status after in-place updates #375
+- fix: exclude reserved Pods from rolling update progress #375
+- fix: add missing NLB and EIP permissions for AutoNLBs-V2 #369
+
 ## v1.1.0
 > Change log since v1.0.0
 
