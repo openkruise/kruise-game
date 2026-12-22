@@ -14,6 +14,7 @@ import (
 	"github.com/openkruise/kruise-game/pkg/util"
 	apps "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -1252,5 +1253,56 @@ func TestGameServerSetController_SyncPodProbeMarker(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestGameServerSetController_Reconcile_DeletingGSS(t *testing.T) {
+	ctx := context.Background()
+	now := metav1.Now()
+	gss := &gameKruiseV1alpha1.GameServerSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "test-gss",
+			Namespace:         "default",
+			UID:               types.UID("test-uid"),
+			DeletionTimestamp: &now,
+			Finalizers:        []string{metav1.FinalizerDeleteDependents},
+		},
+		Spec: gameKruiseV1alpha1.GameServerSetSpec{
+			Replicas: ptr.To(int32(3)),
+			GameServerTemplate: gameKruiseV1alpha1.GameServerTemplate{
+				PodTemplateSpec: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						Containers: []corev1.Container{{
+							Name:  "game",
+							Image: "test-image",
+						}},
+					},
+				},
+			},
+			UpdateStrategy: gameKruiseV1alpha1.UpdateStrategy{
+				Type:          apps.RollingUpdateStatefulSetStrategyType,
+				RollingUpdate: &gameKruiseV1alpha1.RollingUpdateStatefulSetStrategy{},
+			},
+		},
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(gss).Build()
+	reconciler := &GameServerSetReconciler{
+		Client:   k8sClient,
+		Scheme:   scheme,
+		recorder: record.NewFakeRecorder(100),
+	}
+
+	req := reconcile.Request{NamespacedName: types.NamespacedName{Name: "test-gss", Namespace: "default"}}
+	if _, err := reconciler.Reconcile(ctx, req); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	asts := &kruiseV1beta1.StatefulSet{}
+	err := k8sClient.Get(ctx, req.NamespacedName, asts)
+	if err == nil {
+		t.Fatalf("Advanced StatefulSet should not be created for a GameServerSet being deleted")
+	}
+	if !errors.IsNotFound(err) {
+		t.Fatalf("unexpected error getting Advanced StatefulSet: %v", err)
 	}
 }
