@@ -731,7 +731,7 @@ func (n *NlbPlugin) consSvc(nc *nlbServiceConfig, pod *corev1.Pod, c client.Clie
 	} else {
 		lbId, ports = n.allocate(ctx, pod, nc.lbIds, len(nc.targetPorts))
 		if lbId == "" && ports == nil {
-			return nil, fmt.Errorf("there are no avaialable ports for %v", nc.lbIds)
+			return nil, fmt.Errorf("there are no available ports for %v", nc.lbIds)
 		}
 	}
 
