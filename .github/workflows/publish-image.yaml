@@ -1,0 +1,53 @@
+name: Publish OKG image
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v1.2.0)
+        required: true
+        type: string
+      publish:
+        description: Push to Docker Hub after the build
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-game-image-${{ inputs.tag }}
+
+jobs:
+  image:
+    if: github.repository == 'openkruise/kruise-game' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+      IMAGE: openkruise/kruise-game-manager:${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify and check out release tag
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          commit=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$commit" "$GITHUB_SHA"
+          git checkout --detach "$commit"
+
+      - name: Build and smoke test
+        run: |
+          make docker-build IMG="$IMAGE" VERSION="$TAG"
+          docker run --rm --network none "$IMAGE" --help
+
+      - name: Push release image
+        if: inputs.publish
+        env:
+          USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login --username "$USERNAME" --password-stdin
+          docker push "$IMAGE"
