@@ -262,6 +262,45 @@ func TestConsSvcPorts(t *testing.T) {
 				},
 			},
 		},
+
+		// case 3: minPort is in blockPorts
+		{
+			a: &AutoNLBsPlugin{
+				mutex: sync.RWMutex{},
+			},
+			svcIndex: 0,
+			config: &autoNLBsConfig{
+				protocols: []corev1.Protocol{
+					corev1.ProtocolTCP,
+				},
+				targetPorts: []int{
+					6666,
+				},
+				maxPort:    1003,
+				minPort:    1000,
+				blockPorts: []int32{1000},
+			},
+			expectSvcPorts: []corev1.ServicePort{
+				{
+					Name:       "tcp-0-6666",
+					TargetPort: intstr.FromString("tcp-0-6666"),
+					Port:       1001,
+					Protocol:   corev1.ProtocolTCP,
+				},
+				{
+					Name:       "tcp-1-6666",
+					TargetPort: intstr.FromString("tcp-1-6666"),
+					Port:       1002,
+					Protocol:   corev1.ProtocolTCP,
+				},
+				{
+					Name:       "tcp-2-6666",
+					TargetPort: intstr.FromString("tcp-2-6666"),
+					Port:       1003,
+					Protocol:   corev1.ProtocolTCP,
+				},
+			},
+		},
 	}
 	for i, test := range tests {
 		svcPorts := test.a.consSvcPorts(test.svcIndex, test.config)

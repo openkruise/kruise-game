@@ -361,6 +361,9 @@ func (a *AutoNLBsPlugin) consSvcPorts(svcIndex int, config *autoNLBsConfig) []co
 	lenRange := int(config.maxPort) - int(config.minPort) - len(config.blockPorts) + 1
 	ports := make([]corev1.ServicePort, 0)
 	toAllocatedPort := config.minPort
+	for util.IsNumInListInt32(toAllocatedPort, config.blockPorts) {
+		toAllocatedPort++
+	}
 	portNumPerPod := lenRange / len(config.targetPorts)
 	for podIndex := svcIndex * portNumPerPod; podIndex < (svcIndex+1)*portNumPerPod; podIndex++ {
 		for i, protocol := range config.protocols {
