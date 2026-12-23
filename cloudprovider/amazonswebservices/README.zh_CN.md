@@ -28,8 +28,9 @@ serviceAccount:
     eks.amazonaws.com/role-arn: "arn:aws:iam::xxxxxxxxx:role/test"
 aws:
   region: "us-east-1"
-  endpoint_url: "https://elasticloadbalancing.us-east-1.amazonaws.com"
 ```
+
+不要在这里设置 `aws.endpoint_url`。chart 会把它作为 `AWS_ENDPOINT_URL` 传入，AWS SDK 会对所有服务使用它，包括启动时的 STS `GetCallerIdentity` 调用。如果它指向 ELB 端点，控制器会报错 `InvalidAction: Could not find operation GetCallerIdentity` 并启动失败。ELB 端点会根据 `aws.region` 自动解析。
 
 部署该项目最关键的在于授权k8s ServiceAccount访问NLB SDK，推荐通过IAM角色的方式：
 
