@@ -29,8 +29,9 @@ serviceAccount:
     eks.amazonaws.com/role-arn: "arn:aws:iam::xxxxxxxxx:role/test"
 aws:
   region: "us-east-1"
-  endpoint_url: "https://elasticloadbalancing.us-east-1.amazonaws.com"
 ```
+
+Do not set `aws.endpoint_url` here. The chart passes it as `AWS_ENDPOINT_URL`, which the AWS SDK uses for every service, including the STS `GetCallerIdentity` call at startup. If it points to the ELB endpoint, the controller fails with `InvalidAction: Could not find operation GetCallerIdentity`. The ELB endpoint is resolved from `aws.region`.
 
 The key to deploying this project lies in authorizing the k8s ServiceAccount to access the NLB SDK, which is recommended to be done through an IAM role:
 
