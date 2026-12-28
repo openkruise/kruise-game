@@ -170,7 +170,7 @@ func getClbPortMappingAnnotation(clbConf *clbConfig, gss *kruisev1alpha1.GameSer
 	poolName := fmt.Sprintf("%s-%s", gss.Namespace, gss.Name)
 	var buf strings.Builder
 	for _, pp := range clbConf.targetPorts {
-		buf.WriteString(fmt.Sprintf("%d %s %s\n", pp.port, pp.protocol, poolName))
+		fmt.Fprintf(&buf, "%d %s %s\n", pp.port, pp.protocol, poolName)
 	}
 	return buf.String()
 }

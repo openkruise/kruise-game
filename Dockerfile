@@ -1,5 +1,5 @@
 # Build the manager binary
-FROM golang:1.23.4 AS builder
+FROM golang:1.26.12-alpine3.24 AS builder
 ARG LDFLAGS=" -s -w"
 
 WORKDIR /workspace
@@ -19,8 +19,9 @@ COPY cloudprovider/ cloudprovider/
 # Build
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -a -ldflags "${LDFLAGS}" -o manager main.go
 
-# Use distroless as minimal base images to package the manager binary
-FROM alpine:3.20
+# Package the manager binary in a supported Alpine image.
+FROM alpine:3.24
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates && update-ca-certificates
 WORKDIR /
 COPY --from=builder /workspace/manager .
 
