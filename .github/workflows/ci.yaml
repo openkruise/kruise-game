@@ -17,8 +17,8 @@ permissions:
 
 env:
   # Common versions
-  GO_VERSION: '1.23'
-  GOLANGCI_VERSION: 'v2.6.2'
+  GO_VERSION: '1.26.12'
+  GOLANGCI_VERSION: 'v2.10.0'
   DOCKER_BUILDX_VERSION: 'v0.4.2'
 
   # Common users. We can't run a step 'if secrets.AWS_USR != ""' but we can run
@@ -55,7 +55,7 @@ jobs:
       - name: Lint golang code
         uses: golangci/golangci-lint-action@v9
         with:
-          version: ${{ env.GOLANGCI_VERSION }} # v2.6.2
+          version: ${{ env.GOLANGCI_VERSION }} # v2.10.0
           args: --verbose --timeout=10m
   unit-tests:
     runs-on: ubuntu-24.04
